@@ -102,7 +102,9 @@ class RuntimeTests(unittest.TestCase):
     def test_expired_deadline_and_fault_release_to_upstream(self):
         self.owner._deadline = 0
         self.assertEqual(self.key(65), 90)
-        self.owner._fail_open.assert_called_once()
+        # An expired lease lets input through without declaring an emergency.
+        self.owner._fail_open.assert_not_called()
+        self.assertFalse(self.owner._suppress)
         self.owner._emergency = True
         self.assertEqual(self.key(66), 90)
 

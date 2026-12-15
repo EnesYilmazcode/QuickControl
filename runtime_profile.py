@@ -32,7 +32,7 @@ def install():
         # Keep upstream's one-second hook/watchdog fault release, including
         # during screenshot suspension. A stale hook must never trap input.
         if now > owner._deadline:
-            owner._fail_open()
+            owner._suppress = False  # Lapse quietly; a brief stall is not an emergency.
             return False
         return True
 
@@ -119,4 +119,110 @@ def install():
     # Only remove the old shortcut panel; both modules hold a function reference.
     control_overlay._notice_bitmap = lambda width: None
     control_overlay_art._notice_bitmap = control_overlay._notice_bitmap
+    try:
+        from windows_mcp.desktop import control  # noqa: F401  (absent in unit-test stubs)
+    except ImportError:
+        control = None
+    if control is not None:
+        _escape_only_takeover()
+        _stall_tolerant_watchdog()
     hooks._quickcontrol_installed = True
+
+
+def _stall_tolerant_watchdog():
+    """A short GIL or indicator stall stops input suppression instead of
+    declaring an emergency. Upstream treated any 1 s hiccup (a large
+    screenshot, a busy lock) as a fault: control went 'unavailable' and then
+    'user' for 10 s even with nobody at the computer.
+    """
+    from windows_mcp.desktop import control as control_mod
+    from windows_mcp.desktop.control import ControlCoordinator
+
+    interactive = control_mod._interactive_desktop
+    original_recover = ControlCoordinator._recover_after_rehook
+
+    def watch(self):
+        while True:
+            self._release_requested.wait(0.25)
+            self._release_requested.clear()
+            if self._stop.is_set():
+                return
+            if self._emergency:
+                self._mark_unavailable()
+                continue
+            now = time.monotonic()
+            try:
+                desktop_ok = interactive()
+            except Exception:
+                desktop_ok = False
+            # Real faults (dead input thread, lock screen/UAC) still fail open.
+            if not self._thread or not self._thread.is_alive() or not desktop_ok:
+                self._fail_open()
+                self._mark_unavailable()
+                continue
+            try:
+                indicator_ok = self._health_probe is None or self._health_probe()
+            except Exception:
+                indicator_ok = False
+            stalled = now - self._thread_beat > 1.0 or not indicator_ok
+            if not self._lock.acquire(blocking=False):
+                continue  # Not renewed, so suppression lapses at its deadline.
+            try:
+                if (not stalled and self._state == 'ai' and self._visual_armed
+                        and not self._fast_takeover):
+                    self._deadline = now + 1.0
+                    self._suppress = True
+                else:
+                    self._suppress = False
+            finally:
+                self._lock.release()
+
+    def recover(self):
+        original_recover(self)
+        # Upstream reopens in 'user' with a 10 s wait; nobody touched anything.
+        with self._lock:
+            if not self._emergency and self._state == 'user' and not self._fast_takeover:
+                self._last_user = 0.0
+
+    ControlCoordinator._watch = watch
+    ControlCoordinator._recover_after_rehook = recover
+
+
+def _escape_only_takeover():
+    """Ordinary mouse/keyboard use never blocks or interrupts the AI.
+
+    Only double-Escape (the 'hotkey' event) hands control back, followed by
+    the usual 10 s cooldown measured from that Escape.
+    """
+    from windows_mcp.desktop.control import ControlCoordinator
+
+    original_handle = ControlCoordinator._handle
+    original_tick = ControlCoordinator._tick_locked
+
+    def tick(self, now):
+        real = self._last_physical_event
+        self._last_physical_event = 0.0
+        changed = False
+        try:
+            changed = original_tick(self, now)
+        finally:
+            self._last_physical_event = real
+            if changed:
+                self._visual_event_stamp = real
+        return changed
+
+    def handle(self, event):
+        if event[0] not in ('key', 'point', 'raw'):
+            return original_handle(self, event)
+        now = time.monotonic()
+        with self._lock:
+            if self._emergency:
+                changed = self._set_locked('unavailable')
+            else:
+                changed = self._tick_locked(now)
+            result = self._snapshot_locked(now)
+        if changed:
+            self._notify(result)
+
+    ControlCoordinator._tick_locked = tick
+    ControlCoordinator._handle = handle
