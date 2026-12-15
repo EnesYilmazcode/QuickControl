@@ -60,6 +60,11 @@ def on_primary(hwnd):
     return bool(info.dwFlags & 1)
 
 
+def off_limits(hwnd):
+    """The main monitor is his, unless it is the only monitor connected."""
+    return user32.GetSystemMetrics(80) > 1 and on_primary(hwnd)  # 80 = SM_CMONITORS
+
+
 def secondary_windows():
     found = []
 
@@ -67,7 +72,7 @@ def secondary_windows():
     def visit(hwnd, _):
         if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
             title = desk.window_title(hwnd).strip()
-            if title and title not in ('Program Manager', 'Windows Input Experience') and not on_primary(hwnd):
+            if title and title not in ('Program Manager', 'Windows Input Experience') and not off_limits(hwnd):
                 found.append((hwnd, title))
         return True
     user32.EnumWindows(visit, 0)
@@ -209,7 +214,7 @@ def run(title, steps, max_text, stopped=lambda: False):
                 try:
                     if stopped():
                         raise RuntimeError('stopped by double-Escape')
-                    if on_primary(hwnd):
+                    if off_limits(hwnd):
                         raise RuntimeError('the window moved to the main monitor')
                     log.append(f'{i}. {run_step(hwnd, step)}')
                 except Exception as error:
@@ -232,7 +237,7 @@ def register(mcp, *, get_desktop, get_analytics):
     @mcp.tool(name=TOOL, description=(
         'QuickControl: PREFERRED way to work while the person uses the computer. Reads and operates a '
         'window on the SECOND monitor without moving the mouse, taking keyboard focus or blocking their '
-        'input (a drawn blue cursor shows the work); refuses windows on the main monitor. window = part of its title (omit to list windows). '
+        'input (a drawn blue cursor shows the work); refuses windows on the main monitor unless it is the only monitor. window = part of its title (omit to list windows). '
         'Omit steps to just read it. Steps run in order and stop at the first failure: {"click": "label"} | '
         '{"click_at": [x, y]} (screen pixels) | {"fill": "field label", "text": "..."} | {"type": "..."} | '
         '{"press": "Enter"} (no Ctrl/Alt shortcuts) | {"scroll": "down", "times": 3} | '
