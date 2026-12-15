@@ -12,9 +12,11 @@ with Chromium windows; apps that ignore posted messages will not respond.
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 import qc_desktop as desk
 from ghost_cursor import GHOST
@@ -137,6 +139,17 @@ def look(hwnd, want=None):
         return desk.match(desk.scan(hwnd, limit=900)[0], want)
 
 
+CONTACT_FILE = Path.home() / '.quickcontrol' / 'contact.json'
+
+
+def contact(key):
+    """His own details for forms, kept outside the repo: {"fill": "Email", "contact": "email"}."""
+    data = json.loads(CONTACT_FILE.read_text(encoding='utf-8')) if CONTACT_FILE.exists() else {}
+    if key not in data:
+        raise KeyError(f'No "{key}" in {CONTACT_FILE}; there: {sorted(data)}')
+    return str(data[key])
+
+
 def run_step(hwnd, step):
     def find(key):
         target = step[key]
@@ -157,7 +170,8 @@ def run_step(hwnd, step):
         click_at(hwnd, int(x), int(y))
         return f'clicked at {x},{y}'
     if 'fill' in step:
-        element, text = find('fill'), str(step.get('text', ''))
+        element = find('fill')
+        text = contact(step['contact']) if 'contact' in step else str(step.get('text', ''))
         click_at(hwnd, *element.center)  # Put the caret here, or a later Enter goes elsewhere.
         desk.set_value(element, text)
         time.sleep(0.1)
@@ -239,7 +253,7 @@ def register(mcp, *, get_desktop, get_analytics):
         'window on the SECOND monitor without moving the mouse, taking keyboard focus or blocking their '
         'input (a drawn blue cursor shows the work); refuses windows on the main monitor unless it is the only monitor. window = part of its title (omit to list windows). '
         'Omit steps to just read it. Steps run in order and stop at the first failure: {"click": "label"} | '
-        '{"click_at": [x, y]} (screen pixels) | {"fill": "field label", "text": "..."} | {"type": "..."} | '
+        '{"click_at": [x, y]} (screen pixels) | {"fill": "field label", "text": "..."} (or "contact": email/phone/first_name/last_name/full_name for his saved details) | {"type": "..."} | '
         '{"press": "Enter"} (no Ctrl/Alt shortcuts) | {"scroll": "down", "times": 3} | '
         '{"wait": "text", "timeout": 10}. A label may be {"name": "...", "role": "button", "nth": 0}. '
         'Returns the window\'s new state.'),
