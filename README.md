@@ -28,6 +28,9 @@ across page loads, stops at the first failed step, and returns the new view.
 `SurveyMenus` opens several custom dropdowns in one call and lists what each
 offers. Details in [docs/architecture.md](docs/architecture.md).
 
+`LoginSaved` fills and optionally submits a locally encrypted Carmen/OSU login
+without a password in the tool arguments. [Local setup and usage](docs/local-login.md).
+
 ### Earlier input-engine results
 
 Before the agent tools, the same agent actions finished about **3x faster**
@@ -308,3 +311,10 @@ CursorTouch contributors, provides the underlying desktop automation and is
 MIT licensed. QuickControl is an independent companion project by Enes Yilmaz.
 
 QuickControl is [MIT licensed](LICENSE).
+
+## Working on the second monitor
+
+The `Background` tool reads and operates a window on a secondary monitor without
+moving the mouse, taking keyboard focus or blocking physical input. It refuses
+windows on the main monitor. Ctrl/Alt shortcuts, file dialogs on the main monitor
+and apps that ignore posted messages still need the normal tools.
