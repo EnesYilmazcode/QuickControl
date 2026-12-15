@@ -645,6 +645,21 @@ def register(mcp, *, get_desktop, get_analytics):
                 return 'browser'
         return 'desktop'
 
+    @mcp.tool(name='LoginSaved', description=(
+        'QuickControl: fill a locally saved credential on the OSU Web Login page. '
+        'profile="carmen" uses Windows-user-encrypted local storage; no password argument or output. '
+        'First open Carmen using OpenBrowser and follow its login link. '
+        'submit=true presses Login once; submit=false only fills. Check the result with Observe. '
+        'Does not complete MFA. Local setup: uv run python local_login.py save carmen --username YOUR_OSU_USERNAME.'),
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                    idempotentHint=False, openWorldHint=True))
+    async def login_saved_tool(profile: str = 'carmen', submit: bool = True) -> str:
+        from local_login import login_saved
+        checkpoint = get_controller().checkpoint_current
+        checkpoint()
+        page = await uia(BROWSER.connect)
+        return await uia(login_saved, page, profile, submit, checkpoint)
+
     @mcp.tool(name='Observe', description=(
         'QuickControl: FAST text view of the active app (use this instead of Screenshot/Snapshot). '
         'Lists interactive elements as [n] role "label" value/options/checked, plus visible text. '

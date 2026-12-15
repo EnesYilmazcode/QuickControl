@@ -93,6 +93,8 @@ LIB = r"""
       if (el.options.length > 40) d.more = el.options.length - 40;
     } else if (role === 'checkbox' || role === 'radio' || role === 'switch') {
       d.checked = el.checked !== undefined ? el.checked : el.getAttribute('aria-checked') === 'true';
+    } else if (el.tagName === 'INPUT' && el.type === 'password') {
+      d.value = el.value ? '[redacted]' : '';
     } else if ('value' in el && el.tagName !== 'BUTTON' && el.tagName !== 'LI') {
       d.value = String(el.value).slice(0, 200);
     } else if (el.isContentEditable) {
