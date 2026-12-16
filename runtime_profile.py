@@ -4,7 +4,11 @@ import functools
 import inspect
 import time
 
-from control_policy import EscapeTakeover, default_displays
+from control_policy import default_displays
+
+
+def _next_hook(code, wparam, lparam):
+    return ctypes.windll.user32.CallNextHookEx(None, code, wparam, lparam)
 
 
 def install():
@@ -15,76 +19,11 @@ def install():
 
     if getattr(hooks, '_quickcontrol_installed', False):
         return
-    original_key = hooks.physical_key
-    original_mouse = hooks.physical_mouse
-    original_raw = hooks.raw_input
     original_state = Desktop.get_state
     original_register = snapshot.register
     signature = inspect.signature(original_state)
     if not {'display_indices', 'region'}.issubset(signature.parameters):
         raise RuntimeError('Unsupported Windows MCP get_state API; QuickControl profile not installed')
-
-    def active(owner, now):
-        if owner._emergency or owner._state not in ('ai', 'takeover_pending'):
-            return False
-        if not (owner._suppress or owner._visual_paused):
-            return False
-        # Keep upstream's one-second hook/watchdog fault release, including
-        # during screenshot suspension. A stale hook must never trap input.
-        if now > owner._deadline:
-            owner._suppress = False  # Lapse quietly; a brief stall is not an emergency.
-            return False
-        return True
-
-    def key(owner, code, wparam, lparam):
-        if code < 0:
-            return original_key(owner, code, wparam, lparam)
-        try:
-            data = ctypes.cast(lparam, ctypes.POINTER(hooks._KeyHookData)).contents
-            if data.flags & 0x10:
-                return original_key(owner, code, wparam, lparam)
-            vk = int(data.vkCode)
-            down = wparam in (0x100, 0x104)
-            now = time.monotonic()
-            swallowed = getattr(owner, '_qc_swallowed', None)
-            if swallowed is None:
-                owner._qc_swallowed = swallowed = set()
-                owner._qc_escape = EscapeTakeover()
-            if active(owner, now):
-                if down:
-                    swallowed.add(vk)
-                else:
-                    swallowed.discard(vk)
-                if owner._qc_escape.key(vk, down, now, owner._generation):
-                    owner._last_physical_event = now
-                    owner._fast_takeover = True
-                    owner._suppress = False
-                    owner.input_ledger.block_new()
-                    owner._queue(('hotkey',))
-                return 1
-            # Do not leak a release/repeat into the app after swallowing its down.
-            if vk in swallowed:
-                if not down:
-                    swallowed.discard(vk)
-                return 1
-        except Exception:
-            owner._fail_open()
-        return original_key(owner, code, wparam, lparam)
-
-    def mouse(owner, code, wparam, lparam):
-        if code >= 0:
-            try:
-                data = ctypes.cast(lparam, ctypes.POINTER(hooks._MouseHookData)).contents
-                if not data.flags & 1 and active(owner, time.monotonic()):
-                    return 1
-            except Exception:
-                owner._fail_open()
-        return original_mouse(owner, code, wparam, lparam)
-
-    def raw(owner, lparam):
-        if active(owner, time.monotonic()):
-            return
-        return original_raw(owner, lparam)
 
     @functools.wraps(original_state)
     def get_state(*args, **kwargs):
@@ -110,13 +49,22 @@ def install():
                 return mcp.tool(**metadata)
         return original_register(Registrar(), **kwargs)
 
-    hooks.physical_key = key
-    hooks.physical_mouse = mouse
-    hooks.raw_input = raw
+    # Never freeze his mouse or keyboard: the hooks only pass input through.
+    # Real-input tools are blocked by a Claude Code hook; Background has its own cursor.
+    hooks.physical_key = lambda owner, code, wparam, lparam: _next_hook(code, wparam, lparam)
+    hooks.physical_mouse = lambda owner, code, wparam, lparam: _next_hook(code, wparam, lparam)
+    hooks.raw_input = lambda owner, lparam: None
+    # No edge glow and no screenshot flash; the Background cursor is the only indicator.
+    import os
+    os.environ['WINDOWS_MCP_DISABLE_FLASH'] = '1'
+    control_overlay.start = lambda: None
+    control_overlay.stop = lambda: None
+    control_overlay.set_active = lambda active, *, generation=None: True
+    control_overlay.set_pending = lambda pending, *, generation=None: True
+    control_overlay.is_healthy = lambda: True
     Desktop.get_state = get_state
     snapshot.register = register
-    # Retain the blue edge/cursor indicator and its health acknowledgements.
-    # Only remove the old shortcut panel; both modules hold a function reference.
+    # The edge indicator is off above; this only drops the old shortcut panel art.
     control_overlay._notice_bitmap = lambda width: None
     control_overlay_art._notice_bitmap = control_overlay._notice_bitmap
     try:

@@ -58,61 +58,29 @@ class RuntimeTests(unittest.TestCase):
         data = KeyData(vkCode=vk, flags=flags)
         return self.hooks.physical_key(self.owner, 0, 0x100 if down else 0x101, ctypes.addressof(data))
 
-    def test_ordinary_keys_mouse_and_raw_do_not_preempt(self):
-        self.assertEqual(self.key(65), 1)
-        self.assertEqual(self.key(65, False), 1)
-        data = MouseData(flags=0)
-        self.assertEqual(self.hooks.physical_mouse(self.owner, 0, 0x200, ctypes.addressof(data)), 1)
-        self.hooks.raw_input(self.owner, 123)
+    def test_physical_input_always_passes_through(self):
+        with patch('runtime_profile._next_hook', return_value=0) as nxt:
+            for state in ('ai', 'takeover_pending', 'ready', 'user'):
+                self.owner._state = state
+                self.assertEqual(self.key(65), 0)
+                self.assertEqual(self.key(27, False), 0)
+                data = MouseData(flags=0)
+                self.assertEqual(self.hooks.physical_mouse(self.owner, 0, 0x201, ctypes.addressof(data)), 0)
+            self.assertEqual(nxt.call_count, 12)
+        self.assertIsNone(self.hooks.raw_input(self.owner, 123))
         self.owner._queue.assert_not_called()
-        self.owner.input_ledger.block_new.assert_not_called()
+        self.original_key.assert_not_called()
+        self.original_mouse.assert_not_called()
         self.original_raw.assert_not_called()
 
-    def test_injected_events_continue_to_upstream(self):
-        self.assertEqual(self.key(27, flags=0x10), 90)
-        data = MouseData(flags=1)
-        self.assertEqual(self.hooks.physical_mouse(self.owner, 0, 0x200, ctypes.addressof(data)), 91)
-        self.owner._queue.assert_not_called()
-
-    def test_double_escape_blocks_new_ai_steps_and_queues_handover(self):
-        self.key(27)
-        self.key(27)  # Repeat from a held key is not the second tap.
-        self.owner._queue.assert_not_called()
-        self.key(27, False)
-        self.key(27)
-        self.assertTrue(self.owner._fast_takeover)
-        self.assertFalse(self.owner._suppress)
-        self.owner.input_ledger.block_new.assert_called_once()
-        self.owner._queue.assert_called_once_with(('hotkey',))
-        self.owner._state = 'user'
-        self.assertEqual(self.key(27, False), 1)
-        self.assertEqual(self.key(65), 90)
-
-    def test_capture_suspension_still_ignores_input_and_accepts_escape(self):
-        self.owner._suppress = False
-        self.owner._visual_paused = True
-        self.key(65)
-        self.key(65, False)
-        self.owner._queue.assert_not_called()
-        self.key(27)
-        self.key(27, False)
-        self.key(27)
-        self.owner._queue.assert_called_once_with(('hotkey',))
-
-    def test_expired_deadline_and_fault_release_to_upstream(self):
-        self.owner._deadline = 0
-        self.assertEqual(self.key(65), 90)
-        # An expired lease lets input through without declaring an emergency.
-        self.owner._fail_open.assert_not_called()
-        self.assertFalse(self.owner._suppress)
-        self.owner._emergency = True
-        self.assertEqual(self.key(66), 90)
-
-    def test_upstream_behavior_outside_active_lease(self):
-        self.owner._state = 'ready'
-        self.assertEqual(self.key(65), 90)
-        self.hooks.raw_input(self.owner, 123)
-        self.original_raw.assert_called_once_with(self.owner, 123)
+    def test_edge_glow_and_flash_are_off(self):
+        overlay = self.desktop_module.control_overlay
+        self.assertTrue(overlay.set_active(True, generation=1))
+        self.assertTrue(overlay.set_pending(True))
+        self.assertTrue(overlay.is_healthy())
+        self.assertIsNone(overlay.start())
+        import os
+        self.assertEqual(os.environ.get('WINDOWS_MCP_DISABLE_FLASH'), '1')
 
     def test_capture_defaults_overrides_and_banner(self):
         desktop = self.Desktop()
