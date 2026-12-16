@@ -7,7 +7,9 @@ Calls skip the control lease: nothing here injects input, so there is no reason
 to suppress theirs. Double-Escape still stops a plan.
 
 Limits: Ctrl/Alt shortcuts need real modifier state, so they are refused. Proven
-with Chromium windows; apps that ignore posted messages will not respond.
+with Chrome and WebView2 apps (new Outlook); apps that ignore posted messages will
+not respond. Typing goes to whatever field has the page's focus, so click a field
+(or fill it) before typing into it.
 """
 from __future__ import annotations
 
@@ -48,6 +50,10 @@ user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = user32.GetAncestor.restype = wintypes.HWND
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.IsIconic.argtypes = user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.GetParent.argtypes = [wintypes.HWND]
+user32.GetParent.restype = wintypes.HWND
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 
 
 class MONITORINFO(ctypes.Structure):
@@ -87,6 +93,33 @@ def target_window(title):
         if title.casefold() in name.casefold():
             return hwnd
     raise LookupError(f'No window titled like {title!r} on the second monitor. There: {[n for _, n in windows]}')
+
+
+def class_name(hwnd):
+    buffer = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buffer, 256)
+    return buffer.value
+
+
+def input_window(hwnd):
+    """The window that takes posted input. WebView2 apps (new Outlook, Teams) ignore input sent
+    to their own frame; their page lives in a Chrome_WidgetWin_1 child owned by the WebView2
+    browser process, the same window Chrome itself takes input in."""
+    if class_name(hwnd).startswith('Chrome_WidgetWin'):
+        return hwnd
+    hosts = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(child, _):
+        if class_name(child) == 'Chrome_RenderWidgetHostHWND' and user32.IsWindowVisible(child):
+            host = user32.GetParent(child)
+            if class_name(host) == 'Chrome_WidgetWin_1':
+                rect = wintypes.RECT()
+                user32.GetWindowRect(host, ctypes.byref(rect))
+                hosts.append(((rect.right - rect.left) * (rect.bottom - rect.top), host))
+        return True
+    user32.EnumChildWindows(hwnd, visit, 0)
+    return max(hosts)[1] if hosts else hwnd
 
 
 def post(hwnd, message, wparam, lparam):
@@ -139,6 +172,61 @@ def look(hwnd, want=None):
         return desk.match(desk.scan(hwnd, limit=900)[0], want)
 
 
+FIELD_ROLES = ('edit', 'combobox', 'document')
+
+
+def field(hwnd, target):
+    """A text field by label. Prefers real fields over a same-named button (Outlook's "To"
+    button opens the address book), and finds contenteditable boxes, which UIA reports as
+    focusable groups that a normal scan skips."""
+    elements = look(hwnd)[0]
+    try:
+        return desk.match([e for e in elements if e.role in FIELD_ROLES], target)
+    except LookupError:
+        pass
+    wanted = str(target.get('name', target.get('text', ''))).casefold().strip()
+    automation = desk._automation()
+    found = automation.ElementFromHandle(hwnd).FindAll(4, automation.CreatePropertyCondition(desk.P_FOCUSABLE, True))
+    groups = []
+    for index in range(found.Length if found else 0):
+        raw = found.GetElement(index)
+        try:
+            role = desk.TYPES.get(raw.CurrentControlType, 'other')
+            name = (raw.CurrentName or '').strip()
+            if role in ('group', 'pane', 'custom') and name.casefold() == wanted and not raw.CurrentIsOffscreen:
+                rect = desk._rect(raw.GetCurrentPropertyValue(desk.P_RECT))
+                if rect[2] > rect[0] and rect[3] > rect[1]:
+                    groups.append(desk.Element(raw, role, name, '', rect, True, [], raw.CurrentAutomationId or ''))
+        except Exception:
+            continue
+    if groups:
+        return groups[min(int(target.get('nth', 0)), len(groups) - 1)]
+    return desk.match(elements, target)
+
+
+def caret_point(element):
+    """Where to click to put the caret in a field: the middle of a one-line box, but the first
+    line of a tall one, so typing starts at the top of a message body, not below its signature."""
+    left, top, right, bottom = element.rect
+    if element.role in FIELD_ROLES + ('group',) and bottom - top > 60:
+        return left + 12, top + 12
+    return element.center
+
+
+def pick_suggestion(hwnd, text, before):
+    """Pickers like Outlook's To box keep typed text as a draft until a suggestion is chosen.
+    Choose the new suggestion that names exactly what was typed, if one shows up."""
+    wanted, deadline = text.casefold().strip(), time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        for element in look(hwnd)[0]:
+            if (element.role in INVOKABLE and element.name not in before
+                    and wanted in element.name.casefold() and desk.invoke(element)):
+                time.sleep(0.3)
+                return element.name
+    return None
+
+
 CONTACT_FILE = Path.home() / '.quickcontrol' / 'contact.json'
 
 
@@ -150,7 +238,8 @@ def contact(key):
     return str(data[key])
 
 
-def run_step(hwnd, step):
+def run_step(hwnd, step, sink=None):
+    sink = sink or hwnd  # Where input is posted; hwnd is still the window that is read.
     def find(key):
         target = step[key]
         return look(hwnd, target if isinstance(target, dict) else {'name': str(target)})
@@ -163,30 +252,35 @@ def run_step(hwnd, step):
             if desk.invoke(element):
                 time.sleep(0.15)
                 return f'pressed {element.role} "{element.name}"'
-        click_at(hwnd, *element.center)
+        click_at(sink, *caret_point(element))
         return f'clicked {element.role} "{element.name}"'
     if 'click_at' in step:
         x, y = step['click_at']
-        click_at(hwnd, int(x), int(y))
+        click_at(sink, int(x), int(y))
         return f'clicked at {x},{y}'
     if 'fill' in step:
-        element = find('fill')
+        element = field(hwnd, step['fill'] if isinstance(step['fill'], dict) else {'name': str(step['fill'])})
         text = contact(step['contact']) if 'contact' in step else str(step.get('text', ''))
-        click_at(hwnd, *element.center)  # Put the caret here, or a later Enter goes elsewhere.
+        click_at(sink, *caret_point(element))  # Put the caret here, or a later Enter goes elsewhere.
         desk.set_value(element, text)
         time.sleep(0.1)
         if (desk.current_value(element) or '').strip() == text.strip():
-            press(hwnd, 'End')
+            press(sink, 'End')
             return f'filled "{element.name}"'
         if (desk.current_value(element) or '').strip():
             raise RuntimeError(f'"{element.name}" already has text that cannot be replaced in the background')
-        type_text(hwnd, text)
+        before = {e.name for e in look(hwnd)[0]}
+        type_text(sink, text)
+        if element.role not in FIELD_ROLES:
+            chosen = pick_suggestion(hwnd, text, before)
+            if chosen:
+                return f'typed into "{element.name}" and chose "{chosen}"'
         return f'typed into "{element.name}"'
     if 'type' in step:
-        type_text(hwnd, str(step['type']))
+        type_text(sink, str(step['type']))
         return 'typed text'
     if 'press' in step:
-        press(hwnd, str(step['press']))
+        press(sink, str(step['press']))
         return f'pressed {step["press"]}'
     if 'scroll' in step:
         rect = wintypes.RECT()
@@ -198,7 +292,7 @@ def run_step(hwnd, step):
         GHOST.go(x, y)
         notch = 120 if step['scroll'] == 'up' else -120
         for _ in range(int(step.get('times', 3))):
-            post(hwnd, WM_MOUSEWHEEL, (notch & 0xFFFF) << 16, ((y & 0xFFFF) << 16) | (x & 0xFFFF))
+            post(sink, WM_MOUSEWHEEL, (notch & 0xFFFF) << 16, ((y & 0xFFFF) << 16) | (x & 0xFFFF))
             time.sleep(0.03)
         return f'scrolled {step["scroll"]}'
     if 'wait' in step:
@@ -220,6 +314,7 @@ def run(title, steps, max_text, stopped=lambda: False):
     if not title:
         return 'Windows on the second monitor: ' + ' | '.join(n for _, n in secondary_windows())
     hwnd, log = target_window(title), []
+    sink = input_window(hwnd)
     if steps:
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE)
@@ -230,7 +325,7 @@ def run(title, steps, max_text, stopped=lambda: False):
                         raise RuntimeError('stopped by double-Escape')
                     if off_limits(hwnd):
                         raise RuntimeError('the window moved to the main monitor')
-                    log.append(f'{i}. {run_step(hwnd, step)}')
+                    log.append(f'{i}. {run_step(hwnd, step, sink)}')
                 except Exception as error:
                     log.append(f'{i}. FAILED: {error}. {len(steps) - i} later steps not run.')
                     break
@@ -253,7 +348,7 @@ def register(mcp, *, get_desktop, get_analytics):
         'window on the SECOND monitor without moving the mouse, taking keyboard focus or blocking their '
         'input (a drawn blue cursor shows the work); refuses windows on the main monitor unless it is the only monitor. window = part of its title (omit to list windows). '
         'Omit steps to just read it. Steps run in order and stop at the first failure: {"click": "label"} | '
-        '{"click_at": [x, y]} (screen pixels) | {"fill": "field label", "text": "..."} (or "contact": email/phone/first_name/last_name/full_name for his saved details) | {"type": "..."} | '
+        '{"click_at": [x, y]} (screen pixels) | {"fill": "field label", "text": "..."} (also To/Cc pickers; a matching suggestion is chosen) (or "contact": email/phone/first_name/last_name/full_name for his saved details) | {"type": "..."} (into the focused field: click a body first, which puts the caret on its first line) | '
         '{"press": "Enter"} (no Ctrl/Alt shortcuts) | {"scroll": "down", "times": 3} | '
         '{"wait": "text", "timeout": 10}. A label may be {"name": "...", "role": "button", "nth": 0}. '
         'Returns the window\'s new state.'),

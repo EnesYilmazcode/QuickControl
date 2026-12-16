@@ -24,7 +24,8 @@ class BackgroundTests(unittest.TestCase):
                 bg.target_window('Question types')
 
     def test_plan_stops_on_failure_and_restores_the_window(self):
-        with mock.patch.multiple(bg, target_window=mock.Mock(return_value=7), on_primary=mock.Mock(return_value=False),
+        with mock.patch.multiple(bg, target_window=mock.Mock(return_value=7), off_limits=mock.Mock(return_value=False),
+                                 input_window=mock.Mock(return_value=7),
                                  look=mock.Mock(return_value=([], [])), user32=mock.Mock(),
                                  run_step=mock.Mock(side_effect=['ok', RuntimeError('no')])) as _:
             bg.user32.GetWindowLongW.side_effect = [0x100, 0x100 | bg.WS_EX_NOACTIVATE]
