@@ -23,21 +23,18 @@ log = logging.getLogger(__name__)
 
 
 def picture(pressed=False):
-    from PIL import Image, ImageDraw, ImageFilter
+    from PIL import Image, ImageDraw
     scale = 4
     big = SIZE * scale
     points = [((TIP + x) * scale, (TIP + y) * scale) for x, y in ARROW]
-    glow = Image.new('RGBA', (big, big), (*BLUE, 0))
-    draw = ImageDraw.Draw(glow)
-    if pressed:
-        r, c = 15 * scale, TIP * scale
-        draw.ellipse((c - r, c - r, c + r, c + r), fill=(*BLUE, 150))
-    draw.polygon(points, fill=(*BLUE, 200))
-    glow = glow.filter(ImageFilter.GaussianBlur((2 if pressed else 5) * scale))
-    draw = ImageDraw.Draw(glow)
+    # Just the arrow: fully transparent around it, no glow, ring or box.
+    img = Image.new('RGBA', (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
     draw.line([*points, points[0], points[1]], fill=(255, 255, 255, 255), width=3 * scale, joint='curve')
     draw.polygon(points, fill=(*BLUE, 255))
-    return glow.resize((SIZE, SIZE), Image.LANCZOS)
+    if pressed:
+        draw.polygon(points, fill=(20, 100, 220, 255))
+    return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 
 class Ghost:
