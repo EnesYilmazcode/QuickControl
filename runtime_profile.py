@@ -72,6 +72,10 @@ def install():
     except ImportError:
         control = None
     if control is not None:
+        # No low-level mouse or keyboard hooks at all. Even pass-through hooks
+        # froze his real input whenever this Python process stalled (12-16, twice).
+        # Background posts its own input and needs no hooks.
+        control.ControlCoordinator._install_hooks = lambda self, instance: None
         _escape_only_takeover()
         _stall_tolerant_watchdog()
     hooks._quickcontrol_installed = True
