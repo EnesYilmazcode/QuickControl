@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import logging
 import queue
+import random
 import threading
 import time
 import ctypes
 from ctypes import wintypes
 
-from glide import glide_path
+from human_motion import human_path
 
 SIZE, TIP = 72, 24       # bitmap size, and where the arrow's point sits inside it
 LINGER = 12.0            # seconds it stays after the last action
-GLIDE_MS = 550
 BLUE = (45, 145, 255)
 ARROW = [(0, 0), (0, 22), (5.2, 17.2), (8.6, 25), (12.6, 23.3), (9.3, 15.6), (16.4, 15.6)]
 log = logging.getLogger(__name__)
@@ -89,12 +89,16 @@ class Ghost:
                         arrow.move(at[0] - TIP, at[1] - TIP)
                         arrow.show()
                         shown = True
-                    points, delay = glide_path(at, (x, y), GLIDE_MS)
+                    points, delay = human_path(at, (x, y))
+                    due = time.perf_counter()
                     for px, py in points:
                         arrow.move(px - TIP, py - TIP)
                         pump()
-                        time.sleep(delay)
+                        due += delay  # Against the clock, so slow frames do not add up.
+                        time.sleep(max(0, due - time.perf_counter()))
                     arrow.move(x - TIP, y - TIP)
+                    if press and points:
+                        time.sleep(random.uniform(0.03, 0.09))  # Settle before pressing.
                     at, last = (x, y), time.monotonic()
                 finally:
                     arrived.set()
